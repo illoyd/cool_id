@@ -14,6 +14,14 @@ RSpec.describe CoolId do
   end
 
   describe ".generate_id" do
+    it "does not read the database" do
+      config = CoolId::Config.new(prefix: "x", model_class: double("model"))
+
+      expect(CoolId.generate_id(config)).to match(/^x_[0-9a-z]{12}$/)
+      expect(CoolId.generate_ids(config, 3).uniq.size).to eq(3)
+      expect(CoolId.generate_ids(config, 3)).to all(match(/^x_[0-9a-z]{12}$/))
+    end
+
     let(:mock_model) do
       Class.new do
         def self.primary_key
@@ -412,7 +420,7 @@ RSpec.describe CoolId do
       Gadget.create!(public_id: "gdg_takenkey0000")
       allow(SecureRandom).to receive(:alphanumeric).and_return("takenkey0000", "freekey00000")
 
-      expect(Gadget.generate_cool_id).to eq("gdg_freekey00000")
+      expect(Gadget.create!.public_id).to eq("gdg_freekey00000")
       expect(SecureRandom).to have_received(:alphanumeric).twice
 
       ActiveRecord::Base.connection.drop_table :gadgets
@@ -572,6 +580,217 @@ RSpec.describe CoolId do
         end
         STIChildModel.new
       }.to raise_error(CoolId::NotConfiguredError)
+    end
+  end
+
+  describe "create strategies" do
+    model_counter = 0
+    define_method(:next_model_number) { model_counter += 1 }
+
+    before(:all) do
+      ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: ":memory:")
+      ActiveRecord::Schema.verbose = false
+      ActiveRecord::Schema.define do
+        create_table :strategy_events do |t|
+          t.string :public_id
+          t.string :slug
+          t.index :public_id, unique: true
+          t.index :slug, unique: true
+        end
+
+        create_table :unguarded_events do |t|
+          t.string :public_id
+        end
+
+        create_table :composite_events do |t|
+          t.string :public_id
+          t.string :tenant
+          t.index [:tenant, :public_id], unique: true
+        end
+
+        create_table :partial_events do |t|
+          t.string :public_id
+          t.index :public_id, unique: true, where: "public_id IS NOT NULL"
+        end
+      end
+    end
+
+    before(:each) do
+      ActiveRecord::Base.connection.execute("DELETE FROM strategy_events")
+    end
+
+    def build_model(table, **options)
+      number = next_model_number
+      klass = Class.new(ActiveRecord::Base) do
+        self.table_name = table
+        include CoolId::Model
+      end
+      klass.cool_id(prefix: "st#{number}", id_field: :public_id, **options)
+      stub_const("StrategyModel#{number}", klass)
+    end
+
+    def selects_during
+      statements = []
+      subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+        statements << payload[:sql] if payload[:name] != "SCHEMA" && payload[:sql].match?(/\ASELECT/i)
+      end
+      yield
+      statements
+    ensure
+      ActiveSupport::Notifications.unsubscribe(subscriber)
+    end
+
+    def seed(model, key)
+      model.connection.execute("INSERT INTO #{model.table_name} (public_id) VALUES ('#{model.cool_id_config.prefix}_#{key}')")
+    end
+
+    def stub_keys(*keys)
+      allow(SecureRandom).to receive(:alphanumeric).and_return(*keys)
+    end
+
+    it "validates the strategy" do
+      expect { CoolId::Config.new(prefix: "x", model_class: nil, strategy: :nope) }.to raise_error(ArgumentError, /Unknown strategy :nope/)
+      expect { CoolId.strategy = :nope }.to raise_error(ArgumentError, /Unknown strategy/)
+    end
+
+    it "uses the global strategy unless the model sets one" do
+      CoolId.strategy = :insert
+      expect(build_model("strategy_events").cool_id_strategy).to eq(:insert)
+      expect(build_model("strategy_events", strategy: :probe).cool_id_strategy).to eq(:probe)
+    end
+
+    it "generates ids without queries" do
+      model = build_model("strategy_events")
+
+      queries = selects_during do
+        expect(model.generate_cool_id).to match(/^st\d+_[0-9a-z]{12}$/)
+        expect(model.generate_cool_ids(4).uniq.size).to eq(4)
+      end
+      expect(queries).to be_empty
+    end
+
+    describe ":probe" do
+      it "checks before insert and does not retry a unique rejection" do
+        model = build_model("strategy_events", strategy: :probe)
+        seed(model, "taken")
+        allow(model).to receive(:exists?).and_return(false)
+        stub_keys("taken", "free")
+
+        expect { model.create! }.to raise_error(ActiveRecord::RecordNotUnique)
+      end
+
+      it "draws again when the check finds a collision" do
+        model = build_model("strategy_events", strategy: :probe)
+        seed(model, "taken")
+        stub_keys("taken", "free")
+
+        expect(model.create!.public_id).to end_with("_free")
+      end
+    end
+
+    describe ":retry_probe" do
+      it "checks once per create" do
+        model = build_model("strategy_events", strategy: :retry_probe)
+
+        expect(selects_during { model.create! }.size).to eq(1)
+      end
+
+      it "retries when the unique index rejects the insert" do
+        model = build_model("strategy_events", strategy: :retry_probe)
+        seed(model, "taken")
+        allow(model).to receive(:exists?).and_return(false)
+        stub_keys("taken", "free")
+
+        expect(model.create!.public_id).to end_with("_free")
+      end
+    end
+
+    describe ":insert" do
+      it "creates a row with no SELECT" do
+        model = build_model("strategy_events", strategy: :insert)
+
+        expect(selects_during { model.create! }).to be_empty
+      end
+
+      it "retries on a collision and succeeds" do
+        model = build_model("strategy_events", strategy: :insert)
+        seed(model, "taken")
+        stub_keys("taken", "free")
+
+        expect(model.create!.public_id).to end_with("_free")
+      end
+
+      it "leaves an outer transaction usable" do
+        model = build_model("strategy_events", strategy: :insert)
+        seed(model, "taken")
+        stub_keys("taken", "free")
+
+        model.transaction do
+          model.create!
+          expect(model.count).to eq(2)
+        end
+        expect(model.count).to eq(2)
+      end
+
+      it "re-raises a collision on a different unique index" do
+        model = build_model("strategy_events", strategy: :insert)
+        model.create!(slug: "same")
+
+        expect { model.create!(slug: "same") }.to raise_error(ActiveRecord::RecordNotUnique)
+      end
+
+      it "does not retry an id supplied by the caller" do
+        model = build_model("strategy_events", strategy: :insert)
+        model.create!(public_id: "mine")
+
+        expect { model.create!(public_id: "mine") }.to raise_error(ActiveRecord::RecordNotUnique)
+      end
+    end
+
+    %i[probe retry_probe insert].each do |strategy|
+      it "honours max_retries with #{strategy}" do
+        model = build_model("strategy_events", strategy: strategy, max_retries: 3)
+        seed(model, "taken")
+        stub_keys("taken")
+
+        expect { model.create! }.to raise_error(CoolId::MaxRetriesExceededError, "Failed to generate a unique ID after 3 attempts")
+        expect(SecureRandom).to have_received(:alphanumeric).exactly(3).times
+      end
+    end
+
+    describe ":auto" do
+      it "chooses :insert when the id field has a unique index" do
+        expect(build_model("strategy_events", strategy: :auto).cool_id_strategy).to eq(:insert)
+      end
+
+      it "chooses :insert when the id field is the primary key" do
+        ActiveRecord::Base.connection.create_table(:auto_pk_records, id: :string, force: true)
+        klass = Class.new(ActiveRecord::Base) do
+          self.table_name = "auto_pk_records"
+          include CoolId::Model
+          cool_id prefix: "autopk", strategy: :auto
+        end
+
+        expect(klass.cool_id_strategy).to eq(:insert)
+      end
+
+      {
+        "there is no index" => "unguarded_events",
+        "the index is composite" => "composite_events",
+        "the index is partial" => "partial_events"
+      }.each do |description, table|
+        it "falls back to :retry_probe when #{description}" do
+          expect(build_model(table, strategy: :auto).cool_id_strategy).to eq(:retry_probe)
+        end
+      end
+
+      it "decides once per class" do
+        model = build_model("strategy_events", strategy: :auto)
+        allow(model).to receive(:cool_id_unique_guard?).and_call_original
+
+        3.times { model.cool_id_strategy }
+        expect(model).to have_received(:cool_id_unique_guard?).once
+      end
     end
   end
 end

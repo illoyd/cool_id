@@ -155,6 +155,44 @@ MyTask.create!                  # => #<MyTask id:"t_vktd1b5v84lr">
 CoolId.locate("t_vktd1b5v84lr") # => #<MyTask id:"t_vktd1b5v84lr">
 ```
 
+### collisions and create strategies
+
+a random id can collide with an existing one, and short ids collide sooner (base 36 at 8 characters is ~50% likely to have a collision by ~2 million rows). a strategy decides how that is handled when a record is created:
+
+| strategy | checks before insert | retries on unique index rejection |
+| --- | --- | --- |
+| `:probe` (default) | yes | no |
+| `:retry_probe` | yes | yes |
+| `:insert` | no | yes |
+| `:auto` | `:insert` if the id field has a unique index, otherwise `:retry_probe` | yes |
+
+```ruby
+class Subscription < ActiveRecord::Base
+  include CoolId::Model
+  cool_id prefix: "sub", id_field: :public_id, length: 8, strategy: :auto
+end
+
+# or a global default
+CoolId.configure { |config| config.strategy = :auto }
+```
+
+- `:probe` runs one `SELECT` per create. two processes can still draw the same id between the check and the insert, so the unique index remains the final guard.
+- `:insert` skips the `SELECT`. it relies on a unique index on the id field (the primary key counts), and retries with a new id when the index rejects the insert. only a collision on the id field retries, any other `RecordNotUnique` is raised.
+- `:auto` decides on first use, and caches the choice. only a unique, valid, non-partial index on exactly the id field counts, and it logs a warning if it falls back. add the index before relying on it, and restart if you ever drop it.
+- every strategy stops after `max_retries`, raising `CoolId::MaxRetriesExceededError`.
+- `:retry_probe` and `:insert` run the insert in a savepoint, so an outer transaction stays usable. `before_create` callbacks run again on a retry.
+
+#### generating ids in memory
+
+for `insert_all`, which skips callbacks, generate ids without touching the database:
+
+```ruby
+User.generate_cool_id      # => "usr_vktd1b5v84lr"
+User.generate_cool_ids(3)  # => ["usr_...", "usr_...", "usr_..."]
+```
+
+`insert_all` can't retry a single row, so a collision fails the batch unless you use `unique_by:` and re-run for the missing rows.
+
 ### using cool_id on all models
 
 you have drank the coolaid. setup rails to use string ids on all new generated migrations
