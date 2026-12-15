@@ -132,6 +132,21 @@ end
 
 note: if you prefer more traditional primary keys (like bigints or uuids) you can use the `id_field` on a different column.
 
+#### keeping the primary key out of urls
+
+with `id_field`, `to_param` still returns the primary key, so `link_to record` and `polymorphic_path` expose it. opt in to return the id field instead:
+
+```ruby
+class Product < ActiveRecord::Base
+  include CoolId::Model
+  cool_id prefix: "prd", id_field: :public_id, to_param: true
+end
+
+product_path(product)  # => "/products/prd_vktd1b5v84lr"
+```
+
+an unsaved record returns `nil`, as usual. it has no effect when the id field is the primary key, and sti subclasses with `inherit: true` get it too. `find` is unchanged, so look records up with `Product.find_by!(public_id: params[:id])` or `CoolId.locate(params[:id])`.
+
 ### using cool_id with single table inheritance
 
 follow the steps above, and for models using single table inheritance, use the `inherit: true` option for child models

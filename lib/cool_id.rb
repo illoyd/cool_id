@@ -222,6 +222,9 @@ module CoolId
     # @return [Symbol, nil] The create strategy for the model, or nil to use the global default.
     attr_reader :strategy
 
+    # @return [Boolean] Whether +to_param+ returns the id field instead of the primary key.
+    attr_reader :to_param
+
     # Initializes a new Config instance.
     # @param prefix [String] The prefix for generated IDs.
     # @param model_class [Class] The ActiveRecord model class.
@@ -231,7 +234,8 @@ module CoolId
     # @param id_field [Symbol, nil] The field to use for storing the ID in the model.
     # @param inherit [Boolean] Whether STI subclasses inherit this configuration (default: false).
     # @param strategy [Symbol, nil] The create strategy, one of {STRATEGIES} (default: the global strategy).
-    def initialize(prefix:, model_class:, length: nil, alphabet: nil, max_retries: nil, id_field: nil, inherit: false, strategy: nil)
+    # @param to_param [Boolean] Whether +to_param+ returns the id field, when it isn't the primary key (default: false).
+    def initialize(prefix:, model_class:, length: nil, alphabet: nil, max_retries: nil, id_field: nil, inherit: false, strategy: nil, to_param: false)
       @prefix = validate_prefix(prefix)
       @length = length
       @alphabet = validate_alphabet(alphabet)
@@ -240,6 +244,7 @@ module CoolId
       @id_field = id_field
       @inherit = inherit
       @strategy = CoolId.validate_strategy(strategy)
+      @to_param = to_param
     end
 
     private
@@ -292,6 +297,7 @@ module CoolId
       # @option options [Integer] :max_retries The maximum number of retries when generating a unique ID.
       # @option options [Symbol] :id_field The field to use for storing the ID in the model.
       # @option options [Symbol] :strategy The create strategy, one of {STRATEGIES}.
+      # @option options [Boolean] :to_param Return the id field from +to_param+ when it isn't the primary key.
       # @return [void]
       def cool_id(options)
         @cool_id_config = Config.new(**options, model_class: self)
@@ -382,6 +388,18 @@ module CoolId
           Array(constraint.column).map(&:to_s) == [field] && constraint.deferrable.blank?
         end
       end
+    end
+
+    # Returns the id field when the model opts in with +to_param: true+ and stores its id outside the
+    # primary key, so URLs don't expose the primary key. Otherwise Active Record's default.
+    # @return [String, nil] +nil+ for an unsaved record.
+    def to_param
+      return super unless self.class.cool_id_config&.to_param
+
+      field = CoolId.resolve_cool_id_field(self.class)
+      return super if field.to_s == self.class.primary_key.to_s
+
+      self[field].presence&.to_s
     end
 
     included do
