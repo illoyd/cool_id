@@ -871,6 +871,93 @@ RSpec.describe CoolId do
       expect(model.create!.to_param).to eq("custom")
     end
   end
+
+  describe "patterns" do
+    def model(prefix, **options)
+      Class.new do
+        define_singleton_method(:cool_id_config) { CoolId::Config.new(prefix: prefix, model_class: self, **options) }
+      end
+    end
+
+    it "matches a generated id" do
+      evt = model("evt")
+      id = CoolId.generate_id(evt.cool_id_config)
+
+      expect(CoolId.pattern(evt)).to eq(/\bevt_[0-9a-z]{12}\b/)
+      expect(id).to match(CoolId.pattern(evt))
+      expect("see #{id}, thanks".scan(CoolId.pattern(evt))).to eq([id])
+    end
+
+    it "rejects the wrong length and letters outside the alphabet" do
+      pattern = CoolId.pattern(model("evt"), anchored: true)
+
+      expect("evt_abc").not_to match(pattern)
+      expect("evt_abcdefghijklm").not_to match(pattern)
+      expect("evt_ABCDEFGHIJKL").not_to match(pattern)
+      expect("evt_abcdefghijkl").to match(pattern)
+    end
+
+    it "honours a custom alphabet, length and separator" do
+      CoolId.separator = "-"
+      pattern = CoolId.pattern(model("cus", alphabet: "AB.C", length: 4), anchored: true)
+
+      expect("cus-ABCA").to match(pattern)
+      expect("cus-AB.C").to match(pattern)
+      expect("cus-ABxC").not_to match(pattern)
+      expect("cus_ABCA").not_to match(pattern)
+      expect("cus-ABCD").not_to match(pattern)
+    end
+
+    it "escapes the prefix" do
+      pattern = CoolId.pattern(model("a.b"), anchored: true)
+
+      expect("a.b_abcdefghijkl").to match(pattern)
+      expect("axb_abcdefghijkl").not_to match(pattern)
+    end
+
+    it "does not match inside a longer token" do
+      pattern = CoolId.pattern(model("evt"))
+
+      expect("xevt_abcdefghijkl").not_to match(pattern)
+      expect("evt_abcdefghijklm").not_to match(pattern)
+    end
+
+    it "combines models, preferring the longer of two overlapping prefixes" do
+      db = model("db", length: 4)
+      schema = model("db_sch", length: 4)
+      pattern = CoolId.pattern(db, schema)
+
+      expect("db_abcd db_sch_abcd".scan(pattern)).to eq(["db_abcd", "db_sch_abcd"])
+      expect(pattern.source).to start_with("\\b(?:db_sch_")
+    end
+
+    it "keeps each model's own length in a combined pattern" do
+      pattern = CoolId.pattern(model("aa", length: 3), model("bb", length: 5), anchored: true)
+
+      expect("aa_abc").to match(pattern)
+      expect("bb_abcde").to match(pattern)
+      expect("aa_abcde").not_to match(pattern)
+    end
+
+    it "matches every registered prefix by default" do
+      pattern = CoolId.pattern
+
+      expect(CoolId.generate_id(User.cool_id_config)).to match(pattern)
+      expect(CoolId.generate_id(Customer.cool_id_config)).to match(pattern)
+      expect("xx_abcdefghijkl").not_to match(pattern)
+    end
+
+    it "is available on models" do
+      expect(User.cool_id_pattern).to eq(CoolId.pattern(User))
+      expect(CoolId.generate_id(User.cool_id_config)).to match(User.cool_id_pattern(anchored: true))
+    end
+
+    it "raises for a model without configuration" do
+      unconfigured = Class.new { def self.cool_id_config = nil }
+
+      expect { CoolId.pattern(unconfigured) }.to raise_error(CoolId::NotConfiguredError)
+    end
+  end
 end
 
 # rubocop:enable Lint/ConstantDefinitionInBlock

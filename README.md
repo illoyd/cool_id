@@ -208,6 +208,21 @@ User.generate_cool_ids(3)  # => ["usr_...", "usr_...", "usr_..."]
 
 `insert_all` can't retry a single row, so a collision fails the batch unless you use `unique_by:` and re-run for the missing rows.
 
+### finding ids in text
+
+ids end up in chat transcripts, llm output and logs. build a regex from your models' configuration rather than hard-coding the alphabet and separator:
+
+```ruby
+User.cool_id_pattern                # => /\busr_[0-9a-z]{12}\b/
+CoolId.pattern(User, Customer)      # one alternation across models
+CoolId.pattern                      # every registered prefix
+
+"ask usr_vktd1b5v84lr about it".scan(CoolId.pattern)  # => ["usr_vktd1b5v84lr"]
+CoolId.parse($&)                    # => the model and key
+```
+
+each model keeps its own alphabet and length, the prefix and separator are escaped, and longer prefixes are tried first so `db` and `db_sch` can't be confused. matches are bounded by word boundaries, so an id inside a longer token doesn't match part of it. pass `anchored: true` (`\A...\z`) to validate a single value.
+
 ### using cool_id on all models
 
 you have drank the coolaid. setup rails to use string ids on all new generated migrations
