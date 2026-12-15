@@ -793,6 +793,84 @@ RSpec.describe CoolId do
       end
     end
   end
+
+  describe "to_param" do
+    before(:all) do
+      ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: ":memory:")
+      ActiveRecord::Schema.verbose = false
+      ActiveRecord::Schema.define do
+        create_table :param_events do |t|
+          t.string :type
+          t.string :public_id
+        end
+      end
+    end
+
+    opted_in = Class.new(ActiveRecord::Base) do
+      self.table_name = "param_events"
+      include CoolId::Model
+      cool_id prefix: "pae", id_field: :public_id, to_param: true
+    end
+
+    it "returns the id field when opted in" do
+      record = opted_in.create!
+
+      expect(record.to_param).to match(/^pae_[0-9a-z]{12}$/)
+      expect(record.to_param).not_to eq(record.id.to_s)
+    end
+
+    it "returns nil for an unsaved record" do
+      expect(opted_in.new.to_param).to be_nil
+    end
+
+    it "returns the primary key by default" do
+      model = Class.new(ActiveRecord::Base) do
+        self.table_name = "param_events"
+        include CoolId::Model
+        cool_id prefix: "pad", id_field: :public_id
+      end
+      record = model.create!
+
+      expect(record.to_param).to eq(record.id.to_s)
+    end
+
+    it "returns the primary key when there is no id_field" do
+      ActiveRecord::Base.connection.create_table(:param_users, id: :string, force: true)
+      model = Class.new(ActiveRecord::Base) do
+        self.table_name = "param_users"
+        include CoolId::Model
+        cool_id prefix: "pau", to_param: true
+      end
+      record = model.create!
+
+      expect(record.to_param).to eq(record.id)
+    end
+
+    it "is inherited by STI subclasses with inherit: true" do
+      parent = Class.new(ActiveRecord::Base) do
+        self.table_name = "param_events"
+        include CoolId::Model
+        cool_id prefix: "pap", id_field: :public_id, to_param: true, inherit: true
+      end
+      child = Class.new(parent)
+      stub_const("ParamChild", child)
+      record = child.create!
+
+      expect(record.to_param).to eq(record.public_id)
+    end
+
+    it "lets a model override to_param" do
+      model = Class.new(ActiveRecord::Base) do
+        self.table_name = "param_events"
+        include CoolId::Model
+        cool_id prefix: "pao", id_field: :public_id, to_param: true
+
+        def to_param = "custom"
+      end
+
+      expect(model.create!.to_param).to eq("custom")
+    end
+  end
 end
 
 # rubocop:enable Lint/ConstantDefinitionInBlock
