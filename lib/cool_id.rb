@@ -131,11 +131,48 @@ module CoolId
       raise MaxRetriesExceededError, "Failed to generate a unique ID after #{max_retries} attempts"
     end
 
+    # A regex that finds ids in free text, built from each model's configuration: its prefix, the
+    # separator, and the alphabet and length of the key. Matches are bounded by word boundaries, so
+    # an id inside a longer token doesn't match part of it; pass +anchored: true+ (+\A...\z+) to
+    # validate a single value instead. Longer prefixes are tried first, so a prefix that ends where
+    # another begins (+db+ and +db_sch+) can't match as the shorter one.
+    # @param models [Array<Class>] The models to match. Defaults to every registered model.
+    # @param anchored [Boolean] Match the whole string rather than ids within text.
+    # @return [Regexp]
+    # @raise [NotConfiguredError] If a given model has no CoolId configuration.
+    def pattern(*models, anchored: false)
+      models = registry.models if models.empty?
+      configs = models.map do |model|
+        model.cool_id_config || raise(NotConfiguredError, "CoolId not configured for #{model}")
+      end
+      branches = configs.each_with_index.sort_by { |config, index| [-config.prefix.length, index] }
+        .map { |config, _| pattern_source(config) }.uniq
+      return /(?!)/ if branches.empty?
+
+      body = (branches.size == 1) ? branches.first : "(?:#{branches.join("|")})"
+      anchored ? /\A#{body}\z/ : /\b#{body}\b/
+    end
+
     # Resolves the field (column) to use for storing the CoolId in a model.
     # @param model_class [Class] The ActiveRecord model class.
     # @return [Symbol] The field to use for storing the CoolId.
     def resolve_cool_id_field(model_class)
       model_class.cool_id_config&.id_field || CoolId.id_field || model_class.primary_key
+    end
+
+    private
+
+    def pattern_source(config)
+      length = config.length || @length
+      "#{Regexp.escape(config.prefix)}#{Regexp.escape(separator)}[#{character_class(config.alphabet || @alphabet)}]{#{length}}"
+    end
+
+    # Escapes the characters for a character class, collapsing runs of three or more consecutive
+    # characters into ranges, e.g. "0123456789" => "0-9".
+    def character_class(alphabet)
+      alphabet.chars.uniq.chunk_while { |a, b| b.ord == a.ord + 1 }.map do |run|
+        (run.size >= 3) ? "#{Regexp.escape(run.first)}-#{Regexp.escape(run.last)}" : run.map { |char| Regexp.escape(char) }.join
+      end.join
     end
   end
 
@@ -169,6 +206,11 @@ module CoolId
         end
       end
       @prefix_map[prefix] = model_class
+    end
+
+    # @return [Array<Class>] The registered model classes.
+    def models
+      @prefix_map.values.uniq
     end
 
     # Locates a record by its CoolId.
@@ -309,6 +351,13 @@ module CoolId
       # @return [String] A new CoolId.
       def generate_cool_id
         CoolId.generate_id(cool_id_config)
+      end
+
+      # A regex matching this model's ids, built from its configuration. See {CoolId.pattern}.
+      # @param anchored [Boolean] Match the whole string rather than ids within text.
+      # @return [Regexp]
+      def cool_id_pattern(anchored: false)
+        CoolId.pattern(self, anchored: anchored)
       end
 
       # Generates new CoolIds for this model, e.g. for +insert_all+. Does not read the database.
