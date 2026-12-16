@@ -958,6 +958,43 @@ RSpec.describe CoolId do
       expect { CoolId.pattern(unconfigured) }.to raise_error(CoolId::NotConfiguredError)
     end
   end
+
+  describe "symbol prefixes" do
+    before(:all) do
+      ActiveRecord::Base.establish_connection(adapter: "sqlite3", database: ":memory:")
+      ActiveRecord::Schema.verbose = false
+      ActiveRecord::Base.connection.create_table(:symbol_widgets, id: :string, force: true)
+    end
+
+    model = Class.new(ActiveRecord::Base) do
+      self.table_name = "symbol_widgets"
+      include CoolId::Model
+      cool_id prefix: :sym
+    end
+
+    it "casts the prefix to a string" do
+      expect(model.cool_id_config.prefix).to eq("sym")
+    end
+
+    it "generates, parses and locates like a string prefix" do
+      record = model.create!
+
+      expect(record.id).to match(/^sym_[0-9a-z]{12}$/)
+      expect(CoolId.parse(record.id).model_class).to eq(model)
+      expect(CoolId.locate(record.id)).to eq(record)
+    end
+
+    it "treats a symbol and a string as the same prefix" do
+      other = Class.new(ActiveRecord::Base) { self.table_name = "symbol_widgets" }
+      other.include(CoolId::Model)
+
+      expect { other.cool_id(prefix: "sym") }.to raise_error(CoolId::DuplicatePrefixError)
+    end
+
+    it "still rejects an empty symbol" do
+      expect { CoolId::Config.new(prefix: :"", model_class: nil) }.to raise_error(ArgumentError, "Prefix cannot be empty")
+    end
+  end
 end
 
 # rubocop:enable Lint/ConstantDefinitionInBlock
