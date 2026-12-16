@@ -268,7 +268,7 @@ module CoolId
     attr_reader :to_param
 
     # Initializes a new Config instance.
-    # @param prefix [String] The prefix for generated IDs.
+    # @param prefix [String, Symbol] The prefix for generated IDs.
     # @param model_class [Class] The ActiveRecord model class.
     # @param length [Integer, nil] The length of the generated ID (excluding prefix and separator).
     # @param alphabet [String, nil] The alphabet to use for generating IDs.
@@ -291,12 +291,13 @@ module CoolId
 
     private
 
-    # Validates the prefix.
-    # @param value [String] The prefix to validate.
+    # Validates the prefix, casting it to a string so symbols and strings are equivalent.
+    # @param value [String, Symbol] The prefix to validate.
     # @return [String] The validated prefix.
     # @raise [ArgumentError] If the prefix is nil or empty.
     def validate_prefix(value)
       raise ArgumentError, "Prefix cannot be nil" if value.nil?
+      value = value.to_s
       raise ArgumentError, "Prefix cannot be empty" if value.empty?
       value
     end
@@ -333,7 +334,7 @@ module CoolId
 
       # Configures CoolId for this model.
       # @param options [Hash] Options for configuring CoolId.
-      # @option options [String] :prefix The prefix for generated IDs.
+      # @option options [String, Symbol] :prefix The prefix for generated IDs.
       # @option options [Integer] :length The length of the generated ID (excluding prefix and separator).
       # @option options [String] :alphabet The alphabet to use for generating IDs.
       # @option options [Integer] :max_retries The maximum number of retries when generating a unique ID.
@@ -344,7 +345,7 @@ module CoolId
       def cool_id(options)
         @cool_id_config = Config.new(**options, model_class: self)
         @cool_id_resolved_strategy = nil
-        CoolId.registry.register(options[:prefix], self)
+        CoolId.registry.register(@cool_id_config.prefix, self)
       end
 
       # Generates a new CoolId for this model.
